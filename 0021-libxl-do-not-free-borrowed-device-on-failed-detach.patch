@@ -1,0 +1,87 @@
+From a75835ea3a7e114e231e7b45a0549f1258e0268b Mon Sep 17 00:00:00 2001
+From: faycalbaklouti <133955468+faycalbaklouti@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 05:49:08 +0000
+Subject: [PATCH] libxl: do not free borrowed device on failed detach
+
+libxlDomainDetachHostPCIDevice(), libxlDomainDetachControllerDevice()
+and libxlDomainDetachHostUSBDevice() look the device up in vm->def.
+Every exit path after a successful lookup frees it, but only the
+success path has removed it from vm->def by then.
+
+When a step before the removal fails, for example the call to
+libxl_device_pci_remove(), the freed device stays in vm->def. The next
+XML dump or detach reads it, and freeing the domain tries to free it
+again.
+
+Free the device only after removing it from vm->def, as
+libxlDomainDetachDeviceDiskLive() already does.
+---
+ src/libxl/libxl_driver.c | 14 ++++++--------
+ 1 file changed, 6 insertions(+), 8 deletions(-)
+
+diff --git a/src/libxl/libxl_driver.c b/src/libxl/libxl_driver.c
+index 6706cae..37574a6 100644
+--- a/src/libxl/libxl_driver.c
++++ b/src/libxl/libxl_driver.c
+@@ -3716,19 +3716,19 @@ libxlDomainDetachHostPCIDevice(libxlDriverPrivate *driver,
+                        _("cannot hot unplug multifunction PCI device: %1$04x:%2$02x:%3$02x.%4$d"),
+                        pcisrc->addr.domain, pcisrc->addr.bus,
+                        pcisrc->addr.slot, pcisrc->addr.function);
+-        goto error;
++        goto cleanup;
+     }
+ 
+ 
+     if (libxlMakePCI(detach, &pcidev) < 0)
+-        goto error;
++        goto cleanup;
+ 
+     if (libxl_device_pci_remove(cfg->ctx, vm->def->id, &pcidev, 0) < 0) {
+         virReportError(VIR_ERR_INTERNAL_ERROR,
+                        _("libxenlight failed to detach pci device %1$04x:%2$02x:%3$02x.%4$d"),
+                        pcisrc->addr.domain, pcisrc->addr.bus,
+                        pcisrc->addr.slot, pcisrc->addr.function);
+-        goto error;
++        goto cleanup;
+     }
+ 
+ 
+@@ -3737,10 +3737,8 @@ libxlDomainDetachHostPCIDevice(libxlDriverPrivate *driver,
+     virHostdevReAttachPCIDevices(hostdev_mgr, LIBXL_DRIVER_INTERNAL_NAME,
+                                  vm->def->name, &hostdev, 1);
+ 
+-    ret = 0;
+-
+- error:
+     virDomainHostdevDefFree(detach);
++    ret = 0;
+ 
+  cleanup:
+     virObjectUnref(cfg);
+@@ -3790,10 +3788,10 @@ libxlDomainDetachControllerDevice(libxlDriverPrivate *driver,
+     }
+ 
+     virDomainControllerRemove(vm->def, idx);
++    virDomainControllerDefFree(detach);
+     ret = 0;
+ 
+  cleanup:
+-    virDomainControllerDefFree(detach);
+     virObjectUnref(cfg);
+     libxl_device_usbctrl_dispose(&usbctrl);
+     return ret;
+@@ -3857,10 +3855,10 @@ libxlDomainDetachHostUSBDevice(libxlDriverPrivate *driver,
+     virHostdevReAttachUSBDevices(hostdev_mgr, LIBXL_DRIVER_INTERNAL_NAME,
+                                  vm->def->name, &hostdev, 1);
+ 
++    virDomainHostdevDefFree(detach);
+     ret = 0;
+ 
+  cleanup:
+-    virDomainHostdevDefFree(detach);
+     virObjectUnref(cfg);
+     libxl_device_usbdev_dispose(&usbdev);
+     return ret;
+-- 
+2.43.0
+
